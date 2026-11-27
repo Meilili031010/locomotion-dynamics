@@ -132,12 +132,14 @@ class ConvexMPC:
 
     def solve(self, x0: np.ndarray, X_ref: np.ndarray, r_foot: np.ndarray,
               contacts: np.ndarray, phase0: float | None = None,
-              r_hip: np.ndarray | None = None) -> MPCSol:
+              r_hip: np.ndarray | None = None,
+              extra_P: np.ndarray | None = None) -> MPCSol:
         """
         X_ref  (h+1, 13)  reference, row 0 = x0  (ref_gen returns (13, h+1): pass .T)
         phase0            [ADDED] gait phase of x0 (cycles, unwrapped); optional
         r_hip  (h, 4, 3)  [ADDED] hip point - CoM over the horizon; needed when
                           cfg.align_weight > 0 (leg line = r_hip - r_foot)
+        extra_P (12h, 12h) [ADDED] extra quadratic force cost (pivot methods, Pivot.py)
         """
         t_start = time.perf_counter()
         h = self.cfg.h
@@ -163,6 +165,8 @@ class ConvexMPC:
         q = QSu.T @ err0
         if self.cfg.align_weight > 0.0 and r_hip is not None:          # [ADDED]
             P = P + self._align_cost(contacts, r_foot, r_hip)[np.ix_(active, active)]
+        if extra_P is not None:                                        # [ADDED]
+            P = P + extra_P[np.ix_(active, active)]
 
         C, lb, ub = self._constraints(n_contact)
 
@@ -324,6 +328,7 @@ class QuadrupedController:
         self.data = data
         self.cfg = cfg
         self.foot_placement = foot_placement
+        self.pivot = None                     # [ADDED] optional Pivot.PivotModel (MPC force cost + learning)
         self.periodic_ref = periodic_ref      # [ADDED] used when cfg.mpc_cfg.periodic_ref
         self.st = Interface(model, data)
         self.params = robot_params(model)
@@ -564,8 +569,12 @@ class QuadrupedController:
             )
             # [FIXED] was MPCSol.copy_into(self.mpc_result, new) = copy the OLD
             # result into the new one; the controller never saw a new solution.
+            extra_P = None                                                   # [ADDED] pivot force cost
+            if self.pivot is not None:
+                extra_P = self.pivot.mpc_cost(contacts_horizon, foot_prediction, X_ref,
+                                              self.params["com_b"], phase0, self.plan)
             sol = self.mpc.solve(x0, X_ref, foot_prediction, contacts_horizon,
-                                 phase0=phase0, r_hip=r_hip)                 # [CHANGED] + phase0, r_hip
+                                 phase0=phase0, r_hip=r_hip, extra_P=extra_P)  # [CHANGED] + phase0, r_hip
             self.plan = MPCPlan(contacts_horizon, sol.forces, sol.X_pred,
                                 cfg.mpc_cfg.dt, t_gait, sol.status)          # [ADDED]
             # [ADDED] fixed-point iteration for plan-aware placement policies:
@@ -577,9 +586,11 @@ class QuadrupedController:
                         self.gait, t_gait, contacts_horizon, p_foot, self.foothold,
                         X_ref, p_hip_b, self.params["com_b"], terrain_z)
                     sol = self.mpc.solve(x0, X_ref, foot_prediction, contacts_horizon,
-                                         phase0=phase0, r_hip=r_hip)
+                                         phase0=phase0, r_hip=r_hip, extra_P=extra_P)
                     self.plan = MPCPlan(contacts_horizon, sol.forces, sol.X_pred,
                                         cfg.mpc_cfg.dt, t_gait, sol.status)
+            if self.pivot is not None:                                       # [ADDED] data for MLE / EM
+                self.pivot.observe(phase0, x0, contacts_horizon[0], p_foot, sol.forces[0])
             sol.copy_into(self.mpc_result)
             np.copyto(self.forces, self.mpc_result.forces[0])   # [CHANGED] copy, not a view into mpc_result
 
