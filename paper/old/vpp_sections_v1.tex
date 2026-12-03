@@ -1,0 +1,261 @@
+% =====================================================================
+% Sections to paste into conference_101719.tex
+% Uses the macros of that file: \body{}, \inv, \ac{}, \acp{}.
+% Figures: paper/figs/{vpp_grid,vpp_alignment,results}.pdf
+% New bib entries needed (see end of file): todorov2012mujoco, stellato2020osqp
+% =====================================================================
+
+
+% ---------------------------------------------------------------------
+\section{Methods}
+% ---------------------------------------------------------------------
+\noindent In this section, we present the formulation of \ac{vpp}-inspired foothold planning and its integration with \ac{mpc}.
+
+\subsection{\ac{vpp}-inspired Foothold Planner}
+\noindent In trotting dogs, the \acp{grf} of each limb converge toward its own \ac{vpp}: the fore-limb \ac{vpp} lies above and behind the shoulder, and the hind-limb \ac{vpp} above and ahead of the hip~\cite{andrada2023positioning}. Following this observation, each leg $j$ has its own \ac{vpp}, fixed in the body frame relative to its proximal joint $\body{\mathbf h}_j$ (shoulder or hip),
+\begin{equation}
+    \body{\mathbf c}_j = \body{\mathbf h}_j + l_0\begin{bmatrix} s_j d_j & 0 & h_j \end{bmatrix}^\top,
+    \qquad s_j = \begin{cases} -1, & j \text{ fore leg} \\ +1, & j \text{ hind leg} \end{cases}
+\end{equation}
+where $l_0$ is the leg length, $h_j$ is the height of the \ac{vpp} above the joint and $d_j>0$ moves it toward the body center, both in units of $l_0$. The fore legs share $(d_f, h_f)$ and the hind legs share $(d_h, h_h)$. For trotting dogs, $d_f\approx0.15$--$0.23$, $h_f\approx0.19$--$0.89$, $d_h\approx0.01$--$0.18$, and $h_h\approx0.03$--$0.25$~\cite{andrada2023positioning}. In the spatial frame, the \ac{vpp} follows the predicted torso pose,
+\begin{equation}
+    \hat{\mathbf c}_{j,k} = \hat{\mathbf p}_k + \mathbf R_z(\hat\psi_k)\,\body{\mathbf c}_j .
+\end{equation}
+The \ac{grf} of stance foot $j$ passes through its \ac{vpp} if it creates no moment about it,
+\begin{equation}
+    (\hat{\mathbf c}_{j,k} - \mathbf r_j) \times \hat{\mathbf f}_{j,k} = \mathbf 0 .
+    \label{eq:vpp_condition}
+\end{equation}
+
+The foothold planner places each foot so that its own planned force line passes through its own \ac{vpp}. Raibert's heuristic already places the foot below the hip at mid-stance; the \ac{vpp} planner shifts it by
+\begin{equation}
+    \mathbf r_j^{\text{td}} = \mathbf r_j^{\text{Raibert}} +
+    \begin{bmatrix} \boldsymbol\delta_j \\ 0 \end{bmatrix}, \quad
+    \boldsymbol\delta_j = \sum_{k\in\mathcal K_j} \alpha_k
+    \left( \begin{bmatrix} s_j d_j l_0 \\ 0 \end{bmatrix} - \gamma\, H_{j,k}\,
+    \frac{\hat{\mathbf f}_{xy,j,k}}{\hat f_{z,j,k}} \right),
+    \label{eq:vpp_foothold}
+\end{equation}
+where $\mathcal K_j$ are the prediction steps of the next stance of leg $j$, $H_{j,k}$ is the height of $\hat{\mathbf c}_{j,k}$ above the ground, the weights $\alpha_k = \hat f_{z,j,k}/\sum_{k\in\mathcal K_j}\hat f_{z,j,k}$ favor the steps with large support, and $\boldsymbol\delta_j$ is limited to $\|\boldsymbol\delta_j\|\le\delta_{\max}$. The first term places the foot below its \ac{vpp}. The second term is the horizontal distance between the \ac{vpp} and the point where the planned force line meets the ground: if the \ac{mpc} plans to push the torso forward with leg $j$, the foot is placed further behind.
+
+The gain $\gamma\le 1$ is needed because $\hat{\mathbf f}_{j,k}$ itself depends on the foothold. With $\gamma=1$, the foothold and the \ac{mpc} forces chase each other and the gait becomes unstable.
+
+\subsection{Integration with \ac{mpc}}
+\noindent The planner and the \ac{mpc} exchange information in both directions.
+
+\textit{\ac{mpc} to planner.} The planner reads the predicted torso states $\hat{\mathbf x}_k$ and \acp{grf} $\hat{\mathbf f}_{j,k}$ of the latest \ac{mpc} solve to evaluate \eqref{eq:vpp_foothold}. The foothold of a swing leg is updated at every control step during the swing phase.
+
+\textit{Planner to \ac{mpc}.} The \ac{mpc} receives the planned footholds as the lever arms $\mathbf r_j$ in $\mathbf B$, as in the nominal formulation. In addition, a cost term asks each planned \ac{grf} to point to its own \ac{vpp}. With the unit vector from foot $j$ to its \ac{vpp}
+\begin{equation}
+    \mathbf l_{j,k} = \frac{\hat{\mathbf c}_{j,k} - \mathbf r_j}{\|\hat{\mathbf c}_{j,k} - \mathbf r_j\|},
+\end{equation}
+the component of the force perpendicular to this line is penalized,
+\begin{equation}
+    J_t^{\text{VPP}} = J_t + w \sum_{k=0}^{N-1}\sum_{j\in\mathcal S_k}
+    \left\| \left(\mathbf I_3 - \mathbf l_{j,k}\mathbf l_{j,k}^\top\right) \hat{\mathbf f}_{j,k} \right\|^2 ,
+    \label{eq:vpp_mpc}
+\end{equation}
+where $J_t$ is the nominal cost in \eqref{eq:mpc_formulation} and $w$ is a weight. Since $\hat{\mathbf c}_{j,k}$ is evaluated on the reference trajectory and $\mathbf r_j$ is given by the planner, $\mathbf l_{j,k}$ is known before the solve. The added term is a convex quadratic in $\hat{\mathbf u}_k$, so the \ac{mpc} remains a convex quadratic program. Equation~\eqref{eq:vpp_mpc} is the soft form of \eqref{eq:vpp_condition}; a hard constraint would leave only one force magnitude per stance leg, which is not enough to control the torso.
+
+\textit{Interaction.} The two modules solve one problem in turn: the \ac{mpc} chooses the forces for given footholds, and the planner chooses the footholds for given forces. Both aim at forces along the foot-to-\ac{vpp} lines. Because the foothold also changes $\mathbf B$, this exchange is a fixed-point iteration rather than a joint optimization; the gain $\gamma$ and the limit $\delta_{\max}$ keep it stable.
+
+We compare three controllers that share the same \ac{mpc}, gait, and leg controller:
+\begin{itemize}
+    \item \textbf{Raibert}: Raibert's heuristic, nominal \ac{mpc} ($w=0$);
+    \item \textbf{VPP}: \ac{vpp} foothold planner \eqref{eq:vpp_foothold}, nominal \ac{mpc} ($w=0$);
+    \item \textbf{VPP+MPC}: \ac{vpp} foothold planner and \ac{mpc} with the \ac{vpp} cost \eqref{eq:vpp_mpc}.
+\end{itemize}
+
+
+% ---------------------------------------------------------------------
+\section{Simulation Study}
+% ---------------------------------------------------------------------
+\noindent In this section, we evaluate the three controllers on a Unitree Go2 quadruped trotting on flat ground. We first show the grid search over the \ac{vpp} position and the effect of the \ac{vpp} on the \acp{grf}, then compare periodic stability, region of attraction, reference tracking, and joint torque.
+
+\subsection{Simulator and Solver}
+\noindent The robot is simulated in \ac{mujoco}~\cite{todorov2012mujoco} with the Go2 model provided by Unitree. The \ac{mpc} is a quadratic program solved by OSQP~\cite{stellato2020osqp} at every \ac{mpc} step. The controller is implemented in Python. The settings of the simulation and the controller are listed in Appendix~\ref{appendix:c}.
+
+\subsection{Metrics}
+\noindent \textit{Periodic stability.} The controller is driven by the gait clock, so the closed loop is periodic with the stride period $T$. We use the stroboscopic return map at mid-stance, $\mathbf s_{n+1} = P(\mathbf s_n)$, on the torso state $\mathbf s = (z, \phi, \theta, \body{\dot{\mathbf p}}, \body{\boldsymbol\omega})$, where the velocities are expressed in the heading frame. The linearization of $P$ at the periodic orbit is fitted by least squares from pairs of opposite random pushes, and its eigenvalues are the Floquet multipliers. The orbit is locally stable if the largest magnitude $|\lambda|_{\max}<1$; a smaller value means faster recovery. A bootstrap over the pushes gives a 5–95\% interval.
+
+\textit{Region of attraction.} At mid-stance, a velocity push in the horizontal plane is applied along 12 directions. Along each direction, the magnitude is increased in steps of $0.25\,\text{m/s}$ until the robot fails to return to the periodic orbit within 20 strides. We only consider horizontal pushes, since larger angular or vertical disturbances violate the small-angle assumptions of the simplified model.
+
+\textit{Reference tracking.} The mean error between the commanded and the measured \ac{com} velocity over 8 strides, at six commands.
+
+\textit{Joint torque and force alignment.} The mean absolute joint torque of the stance legs, the cost of transport $\sum\int|\tau\dot q|\,dt/(mgd)$, and the angle between each stance \ac{grf} and the line from its foot to its \ac{vpp}.
+
+\subsection{Search for the \ac{vpp} Positions}
+\noindent We search the fore and hind \ac{vpp} positions over ranges that contain the values reported for trotting dogs (Fig.~\ref{fig:vpp_grid}). First the fore \ac{vpp} is varied with the hind \ac{vpp} at the dog mean, then the hind \ac{vpp} with the fore \ac{vpp} at the dog mean; a joint refinement around the best points of both searches is reported in the code. All $152$ configurations are stable.
+
+The horizontal offsets matter much more than the heights: within each column of Fig.~\ref{fig:vpp_grid}, the metrics barely change. Moving the fore \ac{vpp} behind the shoulder increases the thigh torque and decreases the knee torque; moving the hind \ac{vpp} ahead of the hip increases both. With the \ac{mpc} cost, the fore \ac{vpp} at the dog offset ($d_f=0.2$) gives the smallest Floquet multipliers ($0.26$--$0.29$). No configuration reaches the cost of transport of Raibert's heuristic ($0.644$); the lowest is $0.656$. In the following, we use the dog mean $d_f=0.2$, $h_f=0.5$, $d_h=0.07$, $h_h=0.2$ and $w=10^{-4}$, which is not tuned on the grid.
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figs/vpp_grid.pdf}
+    \caption{Search over the fore (left) and hind (right) \ac{vpp} offset toward the body center and height above the joint, in leg lengths $l_0=0.25\,\text{m}$, at $v_x^d = 0.5\,\text{m/s}$; the other limb is at the dog mean. For each limb, the \ac{vpp} planner only and the planner with the \ac{mpc} cost. Rows: largest Floquet multiplier, cost of transport, mean stance thigh and knee torque. Dashed box: range reported for trotting dogs~\cite{andrada2023positioning}.}
+    \label{fig:vpp_grid}
+\end{figure*}
+
+\noindent Fig.~\ref{fig:vpp_search} collects every fixed-\ac{vpp} setting we tried: a single \ac{vpp} shared by all legs, one \ac{vpp} per leg with the same position for fore and hind legs, and separate fore and hind \acp{vpp}, each with the planner, the \ac{mpc} cost, or both. Of $707$ settings, $517$ are stable. A shared \ac{vpp} works poorly: with the full planner gain ($\gamma=1$) most settings fall, and with the \ac{mpc} cost it lowers the hip torque but at a large energy cost (e.g.\ \ac{vpp} at the torso center: hip torque $-51\%$, cost of transport $+20\%$). One \ac{vpp} per leg gives the smallest multipliers at a small energy cost. We define the best setting as the one with the smallest $|\lambda|_{\max}$ among the settings whose cost of transport is at most $10\%$ above Raibert's heuristic and whose forward velocity error is at most $15\%$, with $|\lambda|_{\max}$ re-estimated with 60 push pairs for the five leading settings. The best setting has one \ac{vpp} per leg directly above its joint ($d_f=d_h=0$, $h_f=h_h=0.4$) with the planner and the \ac{mpc} cost: $|\lambda|_{\max}=0.269$ (5–95\%: $0.26$--$0.29$), cost of transport $0.664$ ($+3\%$). The dog-mean setting reaches the same $|\lambda|_{\max}$ ($0.264$) but with a larger velocity error and energy cost.
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figs/vpp_search.pdf}
+    \caption{All fixed-\ac{vpp} settings. Left: change of each metric relative to Raibert's heuristic (blue: better, orange: worse; gray rows: fell); rows are sorted by $|\lambda|_{\max}$ within each group, and the numbers give stable/total settings. Right: largest Floquet multiplier vs.\ cost of transport of the stable settings; the star is Raibert's heuristic.}
+    \label{fig:vpp_search}
+\end{figure*}
+
+\subsection{Force Alignment}
+\noindent Fig.~\ref{fig:vpp_alignment} shows how well each \ac{grf} points to the \ac{vpp} of its leg. With Raibert's heuristic, the angle is already small ($8.5^\circ$ on average), because the foot is placed below the joint and the \acp{vpp} are above it. The \ac{vpp} planner reduces it to $6.2^\circ$, and the \ac{mpc} cost to $4.5^\circ$. The deviation is smallest at mid-stance and largest shortly after touchdown for all controllers.
+
+Fig.~\ref{fig:grf_fan} shows the measured \acp{grf} in the style of~\cite{andrada2023positioning} for Raibert's heuristic and the best setting. In both cases, the force lines of a limb fan out from touchdown to liftoff and cross above the trunk, i.e.\ a \ac{vpp}-like pattern appears already with Raibert's heuristic. For the fore limb, the point closest to all force lines lies $0.42\,l_0$ (Raibert) and $0.43\,l_0$ (best) above the joint. For the hind limb, the best setting moves this point from far below the ground to just above the hip ($0.06\,l_0$); since the hind force lines are nearly parallel, this height is sensitive to small changes of the force direction. Measured against the \acp{vpp} of the best setting, the mean angle of the measured \acp{grf} decreases from $6.4^\circ$ to $4.7^\circ$.
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figs/grf_fan.pdf}
+    \caption{Measured \acp{grf} of the left fore (red) and hind (blue) legs over one stance in the body frame at $v_x^d=0.5\,\text{m/s}$, Raibert's heuristic (left) and the best \ac{vpp} setting (right). Green/red dots: touchdown/liftoff. Filled star: point closest to all force lines over 4 strides. Open star: target \ac{vpp}. Insets: vertical \ac{grf} over the stance.}
+    \label{fig:grf_fan}
+\end{figure*}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{figs/vpp_alignment.pdf}
+    \caption{Left: $f_z$-weighted angle between each stance \ac{grf} and the line from its foot to its \ac{vpp} over the stance phase. Right: \ac{grf} lines of the stance pair at mid-stance in the body frame; $\star$: \acp{vpp} of the two stance legs.}
+    \label{fig:vpp_alignment}
+\end{figure}
+
+\subsection{Periodic Stability, Region of Attraction, Tracking, and Torque}
+\noindent The results are summarized in Fig.~\ref{fig:results} and Table~\ref{tab:results}.
+
+\textit{Periodic stability.} All three gaits are locally stable (Fig.~\ref{fig:results}a, c). The largest Floquet multiplier is $0.320$ for Raibert, $0.368$ for VPP, and $0.264$ for VPP+MPC. The \ac{vpp} planner alone slows the recovery, while with the \ac{mpc} cost the recovery per stride is faster than with Raibert's heuristic.
+
+\textit{Region of attraction.} The mean recoverable push is $1.25$, $1.02$, and $1.23\,\text{m/s}$ (Fig.~\ref{fig:results}b); the smallest radius is $0.50\,\text{m/s}$ for all controllers, along the lateral direction.
+
+\textit{Reference tracking.} All controllers walk slower than commanded. The \ac{vpp} controllers increase the forward velocity error at every command, from $0.055$ (Raibert) to $0.073$ (VPP) and $0.083\,\text{m/s}$ (VPP+MPC) at $v_x^d=0.5\,\text{m/s}$ (Fig.~\ref{fig:results}d).
+
+\textit{Joint torque.} The \acp{vpp} reduce the knee torque, the largest one, from $13.12$ to $12.15$ and $12.23\,\text{N m}$, but increase the thigh torque from $1.70$ to $2.97$ and $2.63\,\text{N m}$; the hip torque is nearly unchanged (Fig.~\ref{fig:results}e). The cost of transport increases from $0.644$ to $0.677$ and $0.696$.
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figs/results.pdf}
+    \caption{Comparison of Raibert, VPP, and VPP+MPC (\acp{vpp} at the dog mean). (a) Floquet multipliers and unit circle. (b) Largest recoverable horizontal velocity push along 12 directions. (c) Largest Floquet multiplier with 5–95\% bootstrap interval. (d) Forward velocity error at six commands $(v_x^d, v_y^d, \omega_z^d)$. (e) Mean stance joint torque at $v_x^d=0.5\,\text{m/s}$.}
+    \label{fig:results}
+\end{figure*}
+
+\begin{table}[!t]
+    \centering
+    \caption{Results at $v_x^d = 0.5\,\text{m/s}$. VPP and VPP+MPC: \acp{vpp} at the dog mean. Best: best setting of the search (Fig.~\ref{fig:vpp_search}).}
+    \label{tab:results}
+    \begin{tabular}{lcccc}
+        \hline
+         & Raibert & VPP & VPP+MPC & Best \\
+        \hline
+        $|\lambda|_{\max}$ & $0.320$ & $0.368$ & $0.264$ & $0.269$ \\
+        measured $v_x$ [m/s] & $0.445$ & $0.427$ & $0.417$ & $0.431$ \\
+        ROA mean / min [m/s] & $1.25/0.50$ & $1.02/0.50$ & $1.23/0.50$ & $1.38/0.50$ \\
+        hip $|\tau|$ [N m] & $5.46$ & $5.41$ & $5.86$ & $5.93$ \\
+        thigh $|\tau|$ [N m] & $1.70$ & $2.97$ & $2.63$ & $1.23$ \\
+        knee $|\tau|$ [N m] & $13.12$ & $12.15$ & $12.23$ & $13.16$ \\
+        cost of transport & $0.644$ & $0.677$ & $0.696$ & $0.664$ \\
+        GRF–VPP angle [deg] & $8.5$ & $6.2$ & $4.5$ & -- \\
+        \hline
+    \end{tabular}
+\end{table}
+
+
+% ---------------------------------------------------------------------
+% Appendix: replace the existing appendices with these three
+% ---------------------------------------------------------------------
+\appendices
+\section{Implementations}\label{appendix:a}
+\noindent The overall control architecture follows a hierarchical structure adapted from~\cite{bledt2018cheetah, di2018dynamic}. It has four modules running at two rates.
+
+\textit{Gait scheduler.} A clock-driven scheduler defines the contact sequence. For the trot, the diagonal pairs alternate with an idealized $50\%$ duty cycle, $T_{\text{stance}} = T_{\text{swing}} = T/2$. Before the gait starts, all four legs are in stance.
+
+\textit{Foothold planner.} At every control step, the planner updates the touchdown position of each swing leg from the measured state and the velocity command (Raibert's heuristic, Appendix~\ref{appendix:b}, or the \ac{vpp} planner). The footholds of the stance legs are their current contact points.
+
+\textit{\ac{mpc}.} At $40\,\text{Hz}$, the \ac{mpc} solves \eqref{eq:mpc_formulation} over a horizon of one stride with the contact schedule from the gait scheduler and the footholds from the planner. The first force $\hat{\mathbf u}_0$ is held until the next solve.
+
+\textit{Leg controller.} At $1\,\text{kHz}$, the leg controller maps the commands to joint torques. For a stance leg $j$,
+\begin{equation}
+    \boldsymbol\tau_j = -\mathbf J_j^\top \hat{\mathbf f}_{j,0} + \mathbf h_j,
+\end{equation}
+where $\mathbf J_j$ is the foot Jacobian and $\mathbf h_j$ is the gravity and Coriolis term of the leg. For a swing leg $j$, a Cartesian \ac{pd} controller tracks the swing trajectory $(\mathbf r^d, \dot{\mathbf r}^d, \ddot{\mathbf r}^d)$,
+\begin{equation}
+    \boldsymbol\tau_j = \mathbf J_j^\top\left(\mathbf K_p(\mathbf r^d - \mathbf r_j) + \mathbf K_d(\dot{\mathbf r}^d - \dot{\mathbf r}_j)\right)
+    + \mathbf M_j \mathbf J_j\inv \ddot{\mathbf r}^d + \mathbf h_j,
+\end{equation}
+where $\mathbf M_j$ is the joint-space inertia matrix of the leg. Joint damping and friction are compensated for all legs, and the torques are saturated at the actuator limits.
+
+\textit{Reference trajectory.} The reference trajectory is generated by constant forward and rotational motion in the horizontal plane in the body-fixed frame. The current pose is linearly interpolated with the constant command velocity $(\body{v}_x^{d}, \body{v}_y^{d})$, yaw rate $\body{\omega}_z^{d}$ and nominal body height $z_0$, with zero roll and pitch in the receding horizon $k=1,\dots,N-1$:
+\begin{equation}
+\body{\mathbf{x}}^{r}_k =
+\begin{bmatrix}
+\body{\mathbf{\Theta}}^{r}_k \\ \body{\mathbf{p}} ^{r}_k \\ \body{\boldsymbol{\omega}}^{r}_k \\ \body{\dot{\mathbf{p}}}^{r}_k
+\end{bmatrix}
+=
+\begin{bmatrix}
+\begin{bmatrix} 0 & 0 & \body{\psi}_t + \body{\omega}_z^{d} k\Delta t \end{bmatrix}^\top \\
+\begin{bmatrix} \body{x}_t + \body{v}_x^{d} k\Delta t & \body{y}_t + \body{v}_y^{d} k\Delta t & \body{z}_0 \end{bmatrix}^\top \\
+\begin{bmatrix} 0 & 0 & \body{\omega}_z^{d} \end{bmatrix}^\top \\
+\begin{bmatrix} \body{v}_x^{d} & \body{v}_y^{d} & 0 \end{bmatrix}^\top
+\end{bmatrix},
+\end{equation}
+which is transformed to the spatial frame as the reference trajectory for the \ac{mpc}.
+
+\textit{Swing trajectory.} The swing foot moves from the liftoff position $\mathbf r^{\text{lo}}$ to the foothold $\mathbf r^{\text{td}}$ along cubic Bézier curves in the normalized time $s = t/T_{\text{swing}}\in[0,1]$,
+\begin{equation}
+    \mathbf b(s;\mathbf P_0,\mathbf P_1,\mathbf P_2,\mathbf P_3) = (1-s)^3\mathbf P_0 + 3(1-s)^2 s\,\mathbf P_1 + 3(1-s)s^2\mathbf P_2 + s^3\mathbf P_3 .
+\end{equation}
+In the horizontal plane, $\mathbf P_0=\mathbf P_1=\mathbf r^{\text{lo}}_{xy}$ and $\mathbf P_2=\mathbf P_3=\mathbf r^{\text{td}}_{xy}$, so the foot starts and ends with zero velocity. The height uses two curves joined at the apex $z_a = \max(r^{\text{lo}}_z, r^{\text{td}}_z) + h_s$, where $h_s$ is the step height: $\mathbf b(2s; r^{\text{lo}}_z, r^{\text{lo}}_z, z_a, z_a)$ for $s\le 1/2$ and $\mathbf b(2s-1; z_a, z_a, r^{\text{td}}_z, r^{\text{td}}_z)$ for $s>1/2$. The desired velocity and acceleration follow from the derivatives of $\mathbf b$ and the chain rule, and are used by the swing-leg controller.
+
+\section{Raibert's Heuristic}\label{appendix:b}
+\noindent Raibert's heuristic~\cite{raibert1984experiments} chooses the foothold by its effect on the torso during the next stance. If the foot touches down at a distance $vT_{\text{stance}}/2$ in front of the hip, where $v$ is the horizontal velocity, the torso passes over the foot symmetrically: the leg brakes the torso in the first half of the stance and accelerates it by the same amount in the second half. The net horizontal impulse is approximately zero, so the velocity is preserved. This foothold is called the neutral point.
+
+The velocity is regulated by placing the foot relative to the neutral point. If the robot is too fast, the foot is placed further ahead, so that braking dominates; if it is too slow, the foot is placed closer, so that acceleration dominates. For the quadruped, the touchdown position of swing leg $j$ is
+\begin{equation}
+    \mathbf r^{\text{Raibert}}_{j,xy} = \mathbf p^{\text{hip}}_{j,xy} + \mathbf v^d_{xy}\, t_{\text{rem}}
+    + \frac{T_{\text{stance}}}{2}\,\mathbf v_{xy} + k\,(\mathbf v_{xy} - \mathbf v^d_{xy}),
+\end{equation}
+where $\mathbf p^{\text{hip}}_j$ is the current position of the hip of leg $j$, $t_{\text{rem}}$ is the remaining swing time (the hip moves with the commanded velocity until touchdown), $\mathbf v$ and $\mathbf v^d$ are the measured and commanded horizontal velocities, and $k$ is the feedback gain. The height of the foothold is the ground height. The \ac{lipm}~\cite{kajita20013d} gives an interpretation of the gain: for a point mass at constant height $z_0$, $k=\sqrt{z_0/g}$ is the capture-point gain. In this paper we use $k=0.17\,\text{s}$, close to $\sqrt{z_0/g}=0.166\,\text{s}$.
+
+\section{Simulation Settings}\label{appendix:c}
+\begin{table}[!h]
+    \centering
+    \caption{Simulation and controller settings}
+    \label{tab:settings}
+    \begin{tabular}{ll}
+        \hline
+        Simulator & \ac{mujoco} 3.17, time step $1\,\text{ms}$ \\
+        Contact & elliptic friction cone, $\mu_{\text{sim}} = 0.4$ \\
+        Robot & Unitree Go2, $m = 15.2\,\text{kg}$ \\
+        Gait & trot, $T = 0.5\,\text{s}$, duty factor $0.5$ \\
+        \ac{mpc} & $\Delta t = 25\,\text{ms}$, $N = 20$ (one stride), OSQP \\
+        Friction pyramid & $\mu = \mu_{\text{sim}}/\sqrt 2 = 0.28$, $0 \le f_z \le 160\,\text{N}$ \\
+        Weights & $\mathbf W_u = 10^{-5}\mathbf I$, $\mathbf W_x$ tuned (see code) \\
+        Nominal height & $z_0 = 0.27\,\text{m}$ \\
+        Swing & step height $h_s = 0.08\,\text{m}$, $\mathbf K_p = 400$, $\mathbf K_d = 10$ \\
+        Raibert gain & $k = 0.17\,\text{s}$ \\
+        \ac{vpp} & $l_0{=}0.25\,$m, $(d_f,h_f,d_h,h_h){=}(0.2,0.5,0.07,0.2)$, $\gamma{=}0.1$, $\delta_{\max}{=}0.05\,$m \\
+        \ac{mpc} \ac{vpp} weight & $w = 10^{-4}$ \\
+        Command & $v_x^d = 0.5\,\text{m/s}$ unless stated \\
+        Floquet fit & 60 pairs of pushes, 4 strides each \\
+        ROA & 12 directions, steps of $0.25\,\text{m/s}$ \\
+        \hline
+    \end{tabular}
+\end{table}
+\noindent Each run starts from standing for $0.5\,\text{s}$, ramps the command over $1\,\text{s}$, and walks 10 strides before any measurement. The pushes for the Floquet fit are random velocity changes of the torso with standard deviations $(0.025, 0.025, 0.015)\,\text{m/s}$ and $(0.075, 0.075, 0.075)\,\text{rad/s}$.
+
+
+% =====================================================================
+% Bib entries to add to reference.bib
+% =====================================================================
+% @inproceedings{todorov2012mujoco,
+%   title={MuJoCo: A physics engine for model-based control},
+%   author={Todorov, Emanuel and Erez, Tom and Tassa, Yuval},
+%   booktitle={2012 IEEE/RSJ International Conference on Intelligent Robots and Systems},
+%   pages={5026--5033}, year={2012}, organization={IEEE}}
+% @article{stellato2020osqp,
+%   title={OSQP: An operator splitting solver for quadratic programs},
+%   author={Stellato, Bartolomeo and Banjac, Goran and Goulart, Paul and Bemporad, Alberto and Boyd, Stephen},
+%   journal={Mathematical Programming Computation}, volume={12}, number={4}, pages={637--672}, year={2020}}

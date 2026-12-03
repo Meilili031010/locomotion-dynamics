@@ -220,6 +220,76 @@ def pivot_specs():
     return out
 
 
+PERLEG_D = [-0.04, 0.0, 0.04, 0.08]      # pivot offset toward the body center [m]
+PERLEG_H = [0.0, 0.1, 0.2, 0.35, 0.5]     # pivot height above the hip point [m]
+PERLEG_W = [1e-4, 1e-3]
+
+
+def perleg_specs():
+    """Per-leg VPP grid (one pivot per limb). Foot gain fixed at 0.1."""
+    out = []
+    for d, hh in itertools.product(PERLEG_D, PERLEG_H):
+        piv = {"mode": "fixed", "per_leg": True, "d_in": d, "h_hip": hh, "foot_gain": 0.1}
+        out.append({"name": f"leg_foot_d{d:g}_h{hh:g}_w0", "policy": "pivot", "policy_kw": {"k": 0.17},
+                    "pivot": {**piv, "weight": 0.0, "use_foot": True}})
+        for w in PERLEG_W:
+            out.append({"name": f"leg_mpc_d{d:g}_h{hh:g}_w{w:g}", "policy": "raibert", "policy_kw": {"k": 0.17},
+                        "pivot": {**piv, "weight": w, "use_foot": False}})
+            out.append({"name": f"leg_both_d{d:g}_h{hh:g}_w{w:g}", "policy": "pivot", "policy_kw": {"k": 0.17},
+                        "pivot": {**piv, "weight": w, "use_foot": True}})
+    return out
+
+
+# Dog trot values (Andrada et al. 2023, Table 5), in leg lengths:
+#   fore: 0.19-0.89 above, 0.15-0.23 behind the shoulder (means ~0.5, 0.2)
+#   hind: 0.03-0.25 above, 0.01-0.18 ahead of the hip (means ~0.2, 0.07)
+BIO = {"d_fore": 0.2, "h_fore": 0.5, "d_hind": 0.07, "h_hind": 0.2}
+FORE_D = [0.0, 0.1, 0.2, 0.3]
+FORE_H = [0.0, 0.25, 0.5, 0.75, 1.0]
+HIND_D = [0.0, 0.05, 0.1, 0.2]
+HIND_H = [-0.1, 0.0, 0.1, 0.2, 0.3]
+
+
+def _limb_spec(tag, vpp, w, foot):
+    name = (f"{tag}_f{vpp['d_fore']:g},{vpp['h_fore']:g}_h{vpp['d_hind']:g},{vpp['h_hind']:g}_w{w:g}")
+    return {"name": name, "policy": "pivot" if foot else "raibert", "policy_kw": {"k": 0.17},
+            "pivot": {"mode": "fixed", "per_leg": True, "foot_gain": 0.1, "weight": w,
+                      "use_foot": foot, **vpp}}
+
+
+def limb_specs(stage: str):
+    """Fore/hind VPP search. stage 'fore' / 'hind': one limb varies, the other at BIO."""
+    out = []
+    if stage == "fore":
+        grid = [{**BIO, "d_fore": d, "h_fore": h} for d, h in itertools.product(FORE_D, FORE_H)]
+    else:
+        grid = [{**BIO, "d_hind": d, "h_hind": h} for d, h in itertools.product(HIND_D, HIND_H)]
+    for vpp in grid:
+        out.append(_limb_spec("limb_foot", vpp, 0.0, True))
+        out.append(_limb_spec("limb_both", vpp, 1e-4, True))
+    return out
+
+
+def limb_refine_specs():
+    """Joint fore x hind refinement around the best of each one-limb grid (lowest CoT)."""
+    out = []
+    picks = {}
+    for stage, kd, kh, D, H in (("limb_fore", "d_fore", "h_fore", FORE_D, FORE_H),
+                                ("limb_hind", "d_hind", "h_hind", HIND_D, HIND_H)):
+        good = [r for r in load(stage) if r["name"].startswith("limb_both") and r.get("ok") and r["rho"] < 1
+                and r["floquet"]["cycle_residual"] < 0.2]
+        b = min(good, key=lambda r: r["CoT"])["spec"]["pivot"]
+        dd = sorted({b[kd]} | {D[max(D.index(b[kd]) - 1, 0)], D[min(D.index(b[kd]) + 1, len(D) - 1)]})
+        hh = sorted({b[kh]} | {H[max(H.index(b[kh]) - 1, 0)], H[min(H.index(b[kh]) + 1, len(H) - 1)]})
+        picks[stage] = (kd, dd, kh, hh)
+    (k1, d1, k2, h1), (k3, d3, k4, h3) = picks["limb_fore"], picks["limb_hind"]
+    for a, b_, c, e in itertools.product(d1, h1, d3, h3):
+        vpp = {k1: a, k2: b_, k3: c, k4: e}
+        for w in (1e-4, 1e-3):
+            out.append(_limb_spec("limb_both", vpp, w, True))
+    return out
+
+
 def adaptive_specs(mode: str):
     """Online MLE (plug-in pivot) or EM (E-step inside the MPC), same grid for both."""
     out = []
@@ -263,12 +333,32 @@ def finalist_specs():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("task", choices=["raibert", "pivot", "mle", "em", "finalists", "roa"])
+    ap.add_argument("task", choices=["raibert", "pivot", "mle", "em", "finalists", "roa", "perleg", "perleg_final", "limb_fore", "limb_hind", "limb_refine"])
     a = ap.parse_args()
     if a.task == "raibert":
         run_all("raibert", raibert_specs())
     elif a.task == "pivot":
         run_all("pivot", pivot_specs())
+    elif a.task in ("limb_fore", "limb_hind"):
+        run_all(a.task, limb_specs(a.task.split("_")[1]))
+    elif a.task == "limb_refine":
+        run_all(a.task, limb_refine_specs())
+    elif a.task == "perleg":
+        run_all("perleg", perleg_specs())
+    elif a.task == "perleg_final":
+        rows = load("perleg")
+        picks = {}
+        for tag, label in (("leg_foot", "VPP"), ("leg_both", "VPP + MPC"), ("leg_mpc", "MPC only")):
+            _, e = select([r for r in rows if r["name"].startswith(tag)])
+            if e is not None:
+                picks[e["name"]] = {**e["spec"], "labels": [label]}
+        # representative biology-like pivot: 4 cm toward the body center, 0.2 m above the hip
+        by_name = {r["name"]: r for r in rows}
+        for n, label in (("leg_foot_d0.04_h0.2_w0", "VPP (bio)"), ("leg_both_d0.04_h0.2_w0.0001", "VPP + MPC (bio)")):
+            picks.setdefault(n, {**by_name[n]["spec"], "labels": []})["labels"].append(label)
+        specs = [{**v, "name": k} for k, v in picks.items()]
+        run_all("perleg_final", specs, fn=finalist)
+        run_all("perleg_roa", specs, fn=roa_only)
     elif a.task == "roa":
         run_all("roa", [{k: v for k, v in r["spec"].items()} for r in load("finalists")], fn=roa_only)
     elif a.task == "finalists":

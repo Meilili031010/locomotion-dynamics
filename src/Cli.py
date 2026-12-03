@@ -67,7 +67,7 @@ class Experiment:
         t0, tr = self.ctrl.t_stand, self.t_ramp
         return lambda t: v * np.clip((t - t0) / tr, 0.0, 1.0) if tr > 0 else v * (t >= t0)
 
-    # ---- (de)serialization ----
+    # ---- deserialization ----
     def to_dict(self) -> dict:
         """Same section layout that apply_dict / --config read."""
         c = self.ctrl

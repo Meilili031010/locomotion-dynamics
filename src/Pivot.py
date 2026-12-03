@@ -53,6 +53,22 @@ class PivotCfg:
     em_iters: int = 3            # EM iterations per estimator update
     learn_after: float = 4.0     # start learning after this many gait cycles
     min_fz: float = 5.0          # ignore forces below this [N]
+    # ---- per-leg VPP (as in trotting dogs: one pivot per limb) ----
+    # Leg i has its own pivot fixed to the body, above its hip point:
+    #   c_i = hip_i + (s_i * d_in, 0, h_hip),  s_i = -1 fore legs, +1 hind legs
+    # d_in > 0 moves the pivot toward the body center (fore: behind the
+    # shoulder, hind: ahead of the hip). Used with mode="fixed".
+    per_leg: bool = False
+    d_in: float = 0.0            # [m]
+    h_hip: float = 0.2           # pivot height above the hip point [m]
+    # Separate fore / hind limb pivots (override d_in, h_hip when set), in
+    # units of leg length l0 = 0.25 m, as reported for dogs (Andrada 2023):
+    #   fore: above and behind the shoulder, hind: above and ahead of the hip
+    d_fore: float | None = None  # [l0] toward body center (behind the shoulder)
+    h_fore: float | None = None  # [l0] above the shoulder
+    d_hind: float | None = None  # [l0] toward body center (ahead of the hip)
+    h_hind: float | None = None  # [l0] above the hip
+    leg_length: float = 0.25     # l0 of Go2: hip to foot at nominal stance [m]
 
 
 def skew_batch(v: np.ndarray) -> np.ndarray:
@@ -65,7 +81,20 @@ def skew_batch(v: np.ndarray) -> np.ndarray:
 
 
 class PivotModel:
-    def __init__(self, cfg: PivotCfg, zd: float, period: float, mass: float, z_foot: float = 0.022):
+    def __init__(self, cfg: PivotCfg, zd: float, period: float, mass: float, z_foot: float = 0.022,
+                 hip_points_b: np.ndarray | None = None):
+        if cfg.per_leg and (cfg.mode != "fixed" or hip_points_b is None):
+            raise ValueError("per-leg pivots need mode='fixed' and the hip points")
+        self.leg_pivots_b = None
+        if cfg.per_leg:
+            sign = np.array([-1.0, -1.0, 1.0, 1.0])           # FL, FR, RL, RR
+            d = np.full(4, cfg.d_in)
+            hh = np.full(4, cfg.h_hip)
+            if cfg.d_fore is not None:
+                L = cfg.leg_length
+                d = np.array([cfg.d_fore, cfg.d_fore, cfg.d_hind, cfg.d_hind]) * L
+                hh = np.array([cfg.h_fore, cfg.h_fore, cfg.h_hind, cfg.h_hind]) * L
+            self.leg_pivots_b = hip_points_b + np.stack([sign * d, np.zeros(4), hh], axis=1)
         if cfg.mode not in ("fixed", "mle", "em"):
             raise ValueError(f"unknown pivot mode {cfg.mode}")
         if cfg.mode != "fixed" and cfg.kappa == 0.0:
@@ -170,7 +199,10 @@ class PivotModel:
         p_rel = r_foot[k, leg] + (Rz @ com_b[..., None])[..., 0]     # foot - base point, world
         p_h = (np.swapaxes(Rz, 1, 2) @ p_rel[..., None])[..., 0]     # heading frame
 
-        if self.parallel:
+        if self.leg_pivots_b is not None:
+            m_h = self.leg_pivots_b[leg] - p_h
+            V = np.zeros((k.size, 3, 3))
+        elif self.parallel:
             m_h = np.tile([0.0, 0.0, 1.0], (k.size, 1))
             V = np.zeros((k.size, 3, 3))
         else:
@@ -225,6 +257,8 @@ class PivotPlacement(FootPlacement):
         m, plan = self.model, cfg.plan
         if m is None or plan is None or m.parallel or not m.cfg.use_foot:
             return p
+        if m.leg_pivots_b is not None:
+            return self._raw_per_leg(cfg, p, m, plan)
         rows = plan.next_stance_rows(cfg.leg)
         if rows.size == 0:
             return p
@@ -248,10 +282,44 @@ class PivotPlacement(FootPlacement):
         return p
 
 
+    def _raw_per_leg(self, cfg, p, m, plan):
+        """
+        Per-leg VPP: leg i's own planned force line should pass through its
+        own pivot c_i. Raibert puts the foot under the hip point at mid-stance,
+        so the shift is the pivot offset from the hip point plus a feedback on
+        the leg's planned force tilt:
+            delta_i = average over the next stance of
+                      [ (c_i - hip_i)_xy - foot_gain * H_i * f_i,xy / f_i,z ]
+        H_i = height of the pivot above the ground.
+        """
+        i = cfg.leg
+        rows = plan.next_stance_rows(i)
+        if rows.size == 0:
+            return p
+        f = plan.forces[rows, i]
+        ok = f[:, 2] > m.cfg.min_fz
+        if not ok.any():
+            return p
+        rows, f = rows[ok], f[ok]
+        Rz = rot_z(plan.X_pred[rows[0], 5])
+        f_h = f @ Rz
+        off = m.leg_pivots_b[i] - cfg.hip_b                       # (s_i d_in, 0, h_hip)
+        z0 = p_terrain(p)[2]
+        H = plan.X_pred[rows, 2] + m.leg_pivots_b[i, 2] - z0
+        w = f[:, 2] / f[:, 2].sum()
+        delta = (w[:, None] * (off[:2] - m.cfg.foot_gain * H[:, None] * f_h[:, :2] / f_h[:, 2:3])).sum(axis=0)
+        n = np.linalg.norm(delta)
+        if n > m.cfg.max_shift:
+            delta *= m.cfg.max_shift / n
+        p[:2] += Rz[:2, :2] @ delta
+        return p
+
+
 def attach(ctrl, cfg: PivotCfg) -> PivotModel:
     """Create the pivot model and connect it to the controller and its foot placement."""
     c = ctrl.cfg
-    model = PivotModel(cfg, c.mpc_cfg.zd, c.gait_cfg.period, ctrl.params["mass"])
+    model = PivotModel(cfg, c.mpc_cfg.zd, c.gait_cfg.period, ctrl.params["mass"],
+                       hip_points_b=ctrl.hip_point_b)
     ctrl.pivot = model
     if isinstance(ctrl.foot_placement, PivotPlacement):
         ctrl.foot_placement.model = model
