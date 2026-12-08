@@ -91,12 +91,35 @@ def floquet():
         json.dump(out, f, indent=1)
 
 
+def startup(duration=5.0):
+    """CoM state from the start (standing, command ramp, trot), every 2 ms, with the commanded velocity."""
+    out = {}
+    for key, spec in SPECS.items():
+        exp, ctrl, pm = St.build(spec)
+        cmd = exp.command()
+        rows = []
+
+        def cb(m_, d_, c):
+            if c.n_step % 2:
+                return
+            x = c.st.mpc_state_centroidal(c.params["I_body"], c.params["com_b"])
+            rows.append(np.concatenate([[d_.time, c.get_phase()], x[:12], cmd(d_.time)]))
+        ok = S.advance(ctrl, int(round(duration / ctrl.sim_dt)), cmd, callbacks=[cb])
+        print(key, "ok" if ok else "FELL", len(rows))
+        out[key] = np.array(rows)
+    np.savez(St.OUT / "paper_startup.npz", **out, t_stand=ctrl.cfg.t_stand,
+             columns="t,phase,com pos(3),rpy(3),com vel(3),omega(3),cmd(vx,vy,wz) [world, body cmd]")
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["floquet"]:
         floquet()
+    elif sys.argv[1:] == ["startup"]:
+        startup()
     else:
         out = {}
         for key in SPECS:
             rows, t_push = run(key)
             out[key], out[key + "_tpush"] = rows, t_push
         np.savez(St.OUT / "paper_runs.npz", **out, columns=COLUMNS, push=[PUSH_F, PUSH_T], vpp_h=VPP_H)
+

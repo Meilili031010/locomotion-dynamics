@@ -228,8 +228,8 @@ def fig_tracking(runs):
 def fig_push(runs, BW, D):
     F_push, T_push = D["push"]
     n_col = 5
-    fig = plt.figure(figsize=(7.2, 4.6))
-    gs = fig.add_gridspec(3, n_col, height_ratios=[1, 1, 1.1], hspace=0.35, wspace=0.05)
+    fig = plt.figure(figsize=(7.2, 6.4))
+    gs = fig.add_gridspec(5, n_col, height_ratios=[1, 1, 0.62, 0.62, 0.62], hspace=0.3, wspace=0.05)
     shown = {}
     for r, k in enumerate(("raibert", "vpp_mpc")):
         c = runs[k]
@@ -260,25 +260,36 @@ def fig_push(runs, BW, D):
                         ang.append(np.degrees(np.arctan2(fs[0], fs[1]) - np.arctan2(ls[0], ls[1])))
                         w.append(f[2])
             ax.text(0.0, -0.075, f"{np.average(np.abs(ang), weights=w):.1f}°", ha="center", fontsize=7)
-    ax = fig.add_subplot(gs[2, :])
-    for k in KEYS:
-        c = runs[k]
-        t = c["t"] - c["tpush"]
-        ax.plot(t, np.sum(c["x"][:, 6:9] * c["hx"], 1), color=LINE[k], lw=1, label=NAMES[k])
-    for k, ls in (("raibert", "-"), ("vpp_mpc", "-")):
-        c = runs[k]
-        for j, (a, b, _) in enumerate(shown[k]):
-            if k == "vpp_mpc":
-                continue
-            ax.axvspan(c["t"][a] - c["tpush"], c["t"][b - 1] - c["tpush"], color="0.9" if j % 2 else "0.95", lw=0)
-            ax.text((c["t"][a] + c["t"][b - 1]) / 2 - c["tpush"], 1.12, ["before", "push", "+1", "+2", "+3"][j],
-                    ha="center", fontsize=6.5)
-    ax.axvspan(0, T_push, color="0.6", alpha=0.5, lw=0)
-    ax.axhline(VX_D, color="k", ls="--", lw=0.8, label="reference")
-    ax.set_xlim(-0.6, 2.5); ax.set_ylim(0.3, 1.2)
-    ax.set_xlabel("time after push onset [s]"); ax.set_ylabel("$\\dot x$ [m/s]")
-    ax.legend(frameon=False, ncol=1, loc="center right")
-    ax.grid(lw=0.3)
+    panels = (("$\\dot x$ [m/s]", lambda c: np.sum(c["x"][:, 6:9] * c["hx"], 1), VX_D, (0.3, 1.2)),
+              ("$z$ [m]", lambda c: c["x"][:, 2], None, None),
+              ("$\\dot z$ [m/s]", lambda c: c["x"][:, 8], 0.0, None))
+    for p, (lab, fn, ref, yl) in enumerate(panels):
+        ax = fig.add_subplot(gs[2 + p, :])
+        c = c0 = runs["raibert"]
+        for j, (a, b, _) in enumerate(shown["raibert"]):        # stance windows of the Raibert row
+            ax.axvspan(c["t"][a] - c["tpush"], c["t"][b - 1] - c["tpush"], color="0.9" if j % 2 else "0.96", lw=0)
+        ax.axvspan(0, T_push, color="0.6", alpha=0.5, lw=0)
+        for k in ("raibert", "vpp_mpc"):
+            c = runs[k]
+            ax.plot(c["t"] - c["tpush"], fn(c), color=LINE[k], lw=0.9, label=NAMES[k])
+        if ref is not None:
+            ax.axhline(ref, color="k", ls="--", lw=0.8, label="reference" if p == 0 else None)
+        ax.set_xlim(-0.6, 2.5)
+        if yl:
+            ax.set_ylim(*yl)
+        ax.set_ylabel(lab, fontsize=8)
+        ax.tick_params(labelsize=6.5)
+        if p == 2:
+            ax.set_xlabel("time after push onset [s]", fontsize=8)
+        else:
+            ax.tick_params(labelbottom=False)
+        if p == 0:
+            for j, (a, b, _) in enumerate(shown["raibert"]):
+                ax.text((c0["t"][a] + c0["t"][b - 1]) / 2 - c0["tpush"], yl[1] + 0.02,
+                        ["before", "push", "+1", "+2", "+3"][j], ha="center", fontsize=6.5)
+        ax.grid(lw=0.3)
+        if p == 0:
+            ax.legend(frameon=False, fontsize=6.5, loc="upper right", ncol=4)
     save(fig, "push")
 
 
@@ -297,6 +308,114 @@ def push_numbers(runs, D):
     return out
 
 
+# --------------------------------------------------------------------------
+# force alignment over the stance, fore and hind (same data and definition as Table alignment)
+# --------------------------------------------------------------------------
+def fig_alignment(runs, tab):
+    fig, axs = plt.subplots(1, 2, figsize=(7.0, 2.5), sharey=True)
+    bins = np.linspace(0, 1, 11)
+    mid = 0.5 * (bins[1:] + bins[:-1]) * 100
+    for ax, (limb, legs) in zip(axs, (("fore", FORE_LEGS), ("hind", HIND_LEGS))):
+        for k in KEYS:
+            c = runs[k]
+            ss = np.flatnonzero(c["t"] < c["tpush"])
+            prog, ang, w = [], [], []
+            for i in legs:
+                for a, b in stances(c["con"][ss, i], lo=0.5):
+                    for n in ss[a:b]:
+                        f = c["F"][n, i]
+                        if f[2] <= 5.0:
+                            continue
+                        fs, ls = sag_f(c, f, n), sag(c, c["vpp"][n, i], n) - sag(c, c["P"][n, i], n)
+                        prog.append((n - ss[a]) / (b - a))
+                        ang.append(abs(np.degrees(np.arctan2(fs[0], fs[1]) - np.arctan2(ls[0], ls[1]))))
+                        w.append(f[2])
+            prog, ang, w = map(np.array, (prog, ang, w))
+            idx = np.clip(np.digitize(prog, bins) - 1, 0, len(mid) - 1)
+            m = [np.average(ang[idx == j], weights=w[idx == j]) if np.any(idx == j) else np.nan for j in range(len(mid))]
+            ax.plot(mid, m, color=LINE[k], lw=1, marker="o", ms=3,
+                    label=f"{NAMES[k]} (mean {tab[k][limb]['angle']:.1f}°)")
+        ax.set_title(f"{limb} legs")
+        ax.set_xlabel("stance progress [%]")
+        ax.grid(lw=0.3)
+        ax.legend(frameon=False)
+    axs[0].set_ylabel("GRF-VPP angle [deg]")
+    fig.tight_layout()
+    save(fig, "vpp_alignment")
+
+
+# --------------------------------------------------------------------------
+# reference tracking from the start: CoM position and velocity
+# --------------------------------------------------------------------------
+def fig_tracking_start():
+    D = np.load(RES / "paper_startup.npz")
+    fig, axs = plt.subplots(2, 3, figsize=(7.2, 3.4), sharex=True)
+    for k in KEYS:
+        A = D[k]
+        t = A[:, 0]
+        ys = [A[:, 2] - A[0, 2], A[:, 3] - A[0, 3], A[:, 4], A[:, 8], A[:, 9], A[:, 10]]
+        for ax, y in zip(axs.ravel(), ys):
+            ax.plot(t, y, color=LINE[k], lw=0.8, label=NAMES[k])
+    A = D["raibert"]; t = A[:, 0]
+    vx_r = A[:, 14]
+    x_r = np.concatenate([[0], np.cumsum(0.5 * (vx_r[1:] + vx_r[:-1]) * np.diff(t))])
+    refs = [x_r, 0 * t, np.where(t >= float(D["t_stand"]), Z_D, np.nan), vx_r, A[:, 15], 0 * t]
+    labels = ["$x$ [m]", "$y$ [m]", "$z$ [m]", "$\\dot x$ [m/s]", "$\\dot y$ [m/s]", "$\\dot z$ [m/s]"]
+    for ax, r, lab in zip(axs.ravel(), refs, labels):
+        ax.plot(t, r, "k--", lw=0.8, label="reference")
+        ax.set_ylabel(lab)
+        ax.grid(lw=0.3)
+    for ax in axs[1]:
+        ax.set_xlabel("time [s]")
+    axs[0, 0].legend(frameon=False)
+    fig.tight_layout()
+    save(fig, "tracking")
+    # numbers for the text: steady-state means and errors over the last 4 strides
+    out = {}
+    for k in KEYS:
+        A = D[k]; s = A[:, 0] >= A[-1, 0] - 4 * T
+        out[k] = {"vx": float(A[s, 8].mean()), "vx_err": float(A[s, 8].mean() - 0.5), "vy": float(A[s, 9].mean()),
+                  "z": float(A[s, 4].mean()), "z_err": float(A[s, 4].mean() - Z_D),
+                  "y_ptp_stride": float(np.ptp(A[s, 3]) if True else 0),
+                  "vx_rms_err": float(np.sqrt(np.mean((A[s, 8] - 0.5) ** 2))),
+                  "z_rms_err": float(np.sqrt(np.mean((A[s, 4] - Z_D) ** 2))),
+                  "x_err_end": float((A[-1, 2] - A[0, 2]) - x_r[-1])}
+    return out
+
+
+def export_csv(tab):
+    """All raw data as CSV in results/study/paper_csv/."""
+    out = RES / "paper_csv"
+    out.mkdir(exist_ok=True)
+    D = np.load(RES / "paper_runs.npz")
+    head = []
+    for name, n in SPEC:
+        if n == 1:
+            head.append(name)
+        elif name == "x":
+            head += ["com_x", "com_y", "com_z", "roll", "pitch", "yaw", "vx", "vy", "vz", "wx", "wy", "wz", "g"]
+        elif n == 3:
+            head += [f"{name}_{a}" for a in "xyz"]
+        elif n == 4:
+            head += [f"{name}_{l}" for l in ("FL", "FR", "RL", "RR")]
+        else:
+            head += [f"{name}_{l}_{a}" for l in ("FL", "FR", "RL", "RR") for a in ("xyz" if name not in ("tau", "qd") else ("hip", "thigh", "knee"))]
+    for k in KEYS:
+        np.savetxt(out / f"run_{k}.csv", D[k], delimiter=",", header=",".join(head), comments="", fmt="%.6g")
+    S_ = np.load(RES / "paper_startup.npz")
+    h2 = "t,phase,com_x,com_y,com_z,roll,pitch,yaw,vx,vy,vz,wx,wy,wz,cmd_vx,cmd_vy,cmd_wz"
+    for k in KEYS:
+        np.savetxt(out / f"startup_{k}.csv", S_[k], delimiter=",", header=h2, comments="", fmt="%.6g")
+    (out / "README.txt").write_text(
+        "run_<ctrl>.csv: Paper_runs.py, 2 ms samples, 4 steady strides, push (push>0), 8 strides. World frame, SI units.\n"
+        "  F/P: measured contact force on the foot and contact point; Fp: MPC force; con: scheduled contact;\n"
+        "  tau/qd: joint torque and velocity; thigh/knee/foot: positions; vpp: VPP positions; x: CoM state (MPC).\n"
+        f"  push onset times [s]: { {k: float(D[k + '_tpush']) for k in KEYS} }\n"
+        "startup_<ctrl>.csv: from t=0 (stand 0.5 s, command ramp 1 s), 2 ms samples.\n"
+        "tables.json: all numbers in the tables (also Floquet: matrix A, eigenvectors).\n")
+    (out / "tables.json").write_text(json.dumps(tab, indent=1))
+
+
 def save(fig, name):
     fig.savefig(FIG / f"{name}.pdf", bbox_inches="tight")
     fig.savefig(FIG / f"{name}.png", dpi=200, bbox_inches="tight", facecolor="white")
@@ -308,12 +427,15 @@ if __name__ == "__main__":
     BW = 15.206 * 9.81
     tab = {"limb": limb_tables(runs), "push": push_numbers(runs, D)}
     fig_fan(runs, BW, tab["limb"])
-    fig_tracking(runs)
+    fig_alignment(runs, tab["limb"])
+    tab["tracking"] = fig_tracking_start()
     fig_push(runs, BW, D)
     fl = RES / "paper_floquet.json"
     if fl.exists():
         tab["floquet"] = json.loads(fl.read_text())
     (RES / "paper_tables.json").write_text(json.dumps(tab, indent=1))
+    export_csv(tab)
+    print("tracking", json.dumps(tab["tracking"], indent=0))
     for k in KEYS:
         for limb in ("fore", "hind"):
             r = tab["limb"][k][limb]

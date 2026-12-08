@@ -1,0 +1,16 @@
+Project: A Bio-Inspired Foothold Planner for Model-Predictive-Controlled Quadrupedal 
+Trotting: Theory and Preliminary Simulation Evaluation
+(1) We implemented model predictive control framework and integration with simulator
+(MuJoCo). We successfully get quadruped robot (Unitree Go 2) to trot forward.
+(2) We formulate a bio-inspired (virtual pivot point) foothold planner and integrate
+it with MPC.
+(3) We do grid search for pivot point location based on periodic stability, 
+trajectory tracking and measured joint torque.
+(4) The simulation studies compare with Raibert's Heuristic foothold planner. 
+It shows the bio-inspired foothold planner and integration with MPC can improve 
+force-alignment with virtual pivot point, periodic stability, and reduce thigh joint 
+torque, at the expense of impaired trajectory tracking performance and knee joint 
+Torque.
+(5) The results also show that in the Raibert's Heuristic foothold planner, the fore 
+Legs decelerate the body motion while the hind legs accelerate body motion. The 
+Modified MPC reverse this distribution.

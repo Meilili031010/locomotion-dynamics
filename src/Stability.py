@@ -116,15 +116,18 @@ def floquet(ctrl, cmd, settle_strides: int = 4, n_pairs: int = 24, strides: int 
         return np.linalg.lstsq(X, Y, rcond=1e-6)[0].T, X, Y
 
     A, X, Y = fit(np.arange(n_pairs))
-    ev = np.linalg.eigvals(A)
-    ev = ev[np.argsort(-np.abs(ev))]
+    ev, V = np.linalg.eig(A)
+    order = np.argsort(-np.abs(ev))
+    ev, V = ev[order], V[:, order]
     boot = [np.abs(np.linalg.eigvals(fit(rng.integers(0, n_pairs, n_pairs))[0])).max()
             for _ in range(n_boot)]
     r2 = 1.0 - np.sum((Y - X @ A.T) ** 2) / max(np.sum(Y ** 2), 1e-12)
     return {"ok": True, "rho": float(np.abs(ev[0])), "rho_lo": float(np.percentile(boot, 5)),
             "rho_hi": float(np.percentile(boot, 95)), "multipliers_abs": np.abs(ev).tolist(),
             "multipliers_re": ev.real.tolist(), "multipliers_im": ev.imag.tolist(),
-            "fit_r2": float(r2), "cycle_residual": residual}
+            "fit_r2": float(r2), "cycle_residual": residual,
+            "A_scaled": A.tolist(), "coords": NAMES, "scale": SCALE.tolist(),
+            "eigvec_scaled_abs": np.abs(V).T.tolist()}            # row i: |eigenvector| of multiplier i
 
 
 def tracking(ctrl, v_cmd, cmd, strides: int = 8, settle_strides: int = 0) -> dict:
